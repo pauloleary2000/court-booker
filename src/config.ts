@@ -108,6 +108,7 @@ export function loadConfig(configPath?: string): AppConfig {
   };
 }
 
+/** @deprecated Prefer getProfileCredentials(profile) from profiles.ts */
 export function getCredentials(): { email: string; password: string } {
   const email = process.env.COURTRESERVE_EMAIL?.trim();
   const password = process.env.COURTRESERVE_PASSWORD;

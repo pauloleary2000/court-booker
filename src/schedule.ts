@@ -1,5 +1,6 @@
 import { DateTime } from "luxon";
 import type { AppConfig } from "./types.js";
+import type { ProfileContext } from "./profiles.js";
 import {
   isProgramEnabled,
   loadSelections,
@@ -34,16 +35,16 @@ export interface ScheduledBooking {
  */
 export function upcomingSchedule(
   config: AppConfig,
+  profile: ProfileContext,
   count = 6,
 ): ScheduledBooking[] {
-  const selections = loadSelections(config);
+  const selections = loadSelections(config, profile);
   const now = nowInTz(config.timezone);
   const items: ScheduledBooking[] = [];
 
   let cursor = nextWindowOpen(config, now);
 
   for (let i = 0; i < count * 3 && items.length < count; i++) {
-    // Play date that becomes bookable at this window open
     const playDate = cursor.startOf("day").plus({ days: config.bookingWindowDays });
     const rules = programsForDate(config, playDate);
     const programs = rules.map((r) => {
@@ -64,8 +65,6 @@ export function upcomingSchedule(
     });
 
     const enabledPrograms = programs.filter((p) => p.enabled);
-    // Include days with configured programs (even if disabled) so the timeline is clear;
-    // skip empty weekdays with no rules at all.
     if (programs.length > 0) {
       items.push({
         attemptAt: cursor.toISO() ?? cursor.toString(),
@@ -87,8 +86,11 @@ export function upcomingSchedule(
   return items;
 }
 
-export function nextScheduledBooking(config: AppConfig): ScheduledBooking | null {
-  return upcomingSchedule(config, 1)[0] ?? null;
+export function nextScheduledBooking(
+  config: AppConfig,
+  profile: ProfileContext,
+): ScheduledBooking | null {
+  return upcomingSchedule(config, profile, 1)[0] ?? null;
 }
 
 /** Human countdown helper for API consumers */

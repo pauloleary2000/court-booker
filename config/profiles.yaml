@@ -1,0 +1,18 @@
+# Each profile is a separate CourtReserve member account.
+# Credentials come from env vars named below (see .env.example).
+#
+# Legacy single-account setup: keep id "default" with COURTRESERVE_EMAIL /
+# COURTRESERVE_PASSWORD — existing .env and data migrate automatically.
+profiles:
+  - id: default
+    name: Default
+    enabled: true
+    emailEnv: COURTRESERVE_EMAIL
+    passwordEnv: COURTRESERVE_PASSWORD
+
+  # Example second account (uncomment + set env vars):
+  # - id: jordan
+  #   name: Jordan
+  #   enabled: true
+  #   emailEnv: COURTRESERVE_EMAIL_JORDAN
+  #   passwordEnv: COURTRESERVE_PASSWORD_JORDAN

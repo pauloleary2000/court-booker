@@ -5,6 +5,9 @@ export async function notifyRun(summary: RunSummary): Promise<void> {
   const url = process.env.NTFY_URL?.trim();
   if (!url) return;
 
+  const who = summary.profileName || summary.profileId;
+  const prefix = who ? `[${who}] ` : "";
+
   const booked = summary.results.filter((r) => r.outcome === "booked");
   const failed = summary.results.filter((r) =>
     ["error", "payment_required", "full"].includes(r.outcome),
@@ -15,20 +18,20 @@ export async function notifyRun(summary: RunSummary): Promise<void> {
   let priority = "default";
 
   if (summary.error) {
-    title = "Court booker failed";
+    title = `${prefix}Court booker failed`;
     body = summary.error;
     priority = "high";
   } else if (booked.length > 0) {
-    title = `Booked ${booked.length} event(s) for ${summary.targetDate}`;
+    title = `${prefix}Booked ${booked.length} event(s) for ${summary.targetDate}`;
     body = booked.map((r) => `${r.title} → ${r.outcome}`).join("\n");
   } else if (failed.length > 0) {
-    title = `Booking issues for ${summary.targetDate}`;
+    title = `${prefix}Booking issues for ${summary.targetDate}`;
     body = failed
       .map((r) => `${r.title}: ${r.outcome}${r.detail ? ` (${r.detail})` : ""}`)
       .join("\n");
     priority = "high";
   } else {
-    title = `No new bookings for ${summary.targetDate}`;
+    title = `${prefix}No new bookings for ${summary.targetDate}`;
     body =
       summary.results.map((r) => `${r.title}: ${r.outcome}`).join("\n") ||
       "No matching events found";

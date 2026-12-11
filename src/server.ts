@@ -11,6 +11,11 @@ import {
 import { getDashboard, refreshDashboard } from "./discover.js";
 import { log } from "./logger.js";
 import {
+  loadProfiles,
+  resolveProfileId,
+  type ProfileContext,
+} from "./profiles.js";
+import {
   loadSelections,
   saveSelections,
   type Selections,
@@ -50,9 +55,18 @@ function json(
   res.end(payload);
 }
 
+function profileFromRequest(
+  url: URL,
+  body?: { profile?: string; profileId?: string },
+): ProfileContext {
+  return resolveProfileId(
+    url.searchParams.get("profile") ?? body?.profile ?? body?.profileId,
+  );
+}
+
 export function startServer(config: AppConfig, port = Number(process.env.PORT ?? 8787)): void {
-  let refreshing = false;
-  let checkingCredentials = false;
+  const refreshing = new Set<string>();
+  const checkingCredentials = new Set<string>();
 
   const server = createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`);
@@ -62,37 +76,77 @@ export function startServer(config: AppConfig, port = Number(process.env.PORT ??
         return json(res, 200, { ok: true });
       }
 
+      if (req.method === "GET" && url.pathname === "/api/profiles") {
+        const profiles = loadProfiles().map((p) => {
+          const credentials = loadCredentialsStatus(p);
+          return {
+            id: p.id,
+            name: p.name,
+            enabled: p.enabled,
+            credentials: {
+              level: credentials.level,
+              label: credentials.label,
+              emailMasked: credentials.emailMasked,
+            },
+          };
+        });
+        return json(res, 200, {
+          profiles,
+          active: resolveProfileId(url.searchParams.get("profile")).id,
+        });
+      }
+
       if (req.method === "GET" && url.pathname === "/api/credentials") {
-        const status = loadCredentialsStatus();
-        if (checkingCredentials) status.checking = true;
+        const profile = profileFromRequest(url);
+        const status = loadCredentialsStatus(profile);
+        if (checkingCredentials.has(profile.id)) status.checking = true;
         return json(res, 200, status);
       }
 
       if (req.method === "POST" && url.pathname === "/api/credentials/check") {
-        if (checkingCredentials) {
+        const body = JSON.parse((await readBody(req)) || "{}") as {
+          profile?: string;
+          profileId?: string;
+        };
+        const profile = profileFromRequest(url, body);
+        if (checkingCredentials.has(profile.id)) {
           return json(res, 409, {
             ok: false,
             error: "Credential check already in progress",
-            credentials: markCredentialsChecking(),
+            credentials: markCredentialsChecking(profile),
           });
         }
-        checkingCredentials = true;
+        checkingCredentials.add(profile.id);
         try {
-          const credentials = await verifyCredentials(config);
-          return json(res, 200, { ok: credentials.level === "green", credentials });
+          const credentials = await verifyCredentials(config, profile);
+          return json(res, 200, {
+            ok: credentials.level === "green",
+            credentials,
+          });
         } finally {
-          checkingCredentials = false;
+          checkingCredentials.delete(profile.id);
         }
       }
 
       if (req.method === "GET" && url.pathname === "/api/dashboard") {
-        const selections = loadSelections(config);
-        const dashboard = getDashboard(config);
+        const profile = profileFromRequest(url);
+        const selections = loadSelections(config, profile);
+        const dashboard = getDashboard(config, profile);
         const now = nowInTz(config.timezone);
-        const schedule = upcomingSchedule(config, 8);
+        const schedule = upcomingSchedule(config, profile, 8);
         const next = schedule.find((s) => s.willRun) ?? schedule[0] ?? null;
-        const credentials = loadCredentialsStatus();
-        if (checkingCredentials) credentials.checking = true;
+        const credentials = loadCredentialsStatus(profile);
+        if (checkingCredentials.has(profile.id)) credentials.checking = true;
+        const profiles = loadProfiles().map((p) => ({
+          id: p.id,
+          name: p.name,
+          enabled: p.enabled,
+          credentials: {
+            level: loadCredentialsStatus(p).level,
+            label: loadCredentialsStatus(p).label,
+            emailMasked: loadCredentialsStatus(p).emailMasked,
+          },
+        }));
         return json(res, 200, {
           orgId: config.orgId,
           timezone: config.timezone,
@@ -107,40 +161,51 @@ export function startServer(config: AppConfig, port = Number(process.env.PORT ??
           selections,
           dashboard,
           credentials,
-          refreshing,
+          profiles,
+          activeProfile: { id: profile.id, name: profile.name },
+          refreshing: refreshing.has(profile.id),
         });
       }
 
       if (req.method === "POST" && url.pathname === "/api/selections") {
-        const body = JSON.parse(await readBody(req)) as Partial<Selections>;
-        const current = loadSelections(config);
+        const body = JSON.parse(await readBody(req)) as Partial<Selections> & {
+          profile?: string;
+          profileId?: string;
+        };
+        const profile = profileFromRequest(url, body);
+        const current = loadSelections(config, profile);
         const next: Selections = {
           programs: { ...current.programs, ...(body.programs ?? {}) },
           events: { ...current.events, ...(body.events ?? {}) },
           updatedAt: new Date().toISOString(),
         };
-        // Only keep known programs
         for (const name of Object.keys(next.programs)) {
-          if (!config.programs.some((p) => p.name === name)) delete next.programs[name];
+          if (!config.programs.some((p) => p.name === name)) {
+            delete next.programs[name];
+          }
         }
-        saveSelections(next);
-        return json(res, 200, { ok: true, selections: next });
+        saveSelections(next, profile);
+        return json(res, 200, { ok: true, selections: next, profileId: profile.id });
       }
 
       if (req.method === "POST" && url.pathname === "/api/refresh") {
-        if (refreshing) {
+        const body = JSON.parse((await readBody(req)) || "{}") as {
+          profile?: string;
+          profileId?: string;
+        };
+        const profile = profileFromRequest(url, body);
+        if (refreshing.has(profile.id)) {
           return json(res, 409, { ok: false, error: "Refresh already in progress" });
         }
-        refreshing = true;
+        refreshing.add(profile.id);
         try {
-          const dashboard = await refreshDashboard(config);
-          return json(res, 200, { ok: true, dashboard });
+          const dashboard = await refreshDashboard(config, profile);
+          return json(res, 200, { ok: true, dashboard, profileId: profile.id });
         } finally {
-          refreshing = false;
+          refreshing.delete(profile.id);
         }
       }
 
-      // Static files
       let path = url.pathname === "/" ? "/index.html" : url.pathname;
       if (path.includes("..")) {
         res.writeHead(400);

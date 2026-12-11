@@ -1,14 +1,16 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AppConfig } from "./types.js";
-import { getCredentials } from "./config.js";
-import { getDataDir, log } from "./logger.js";
+import { log } from "./logger.js";
 import {
-  createContext,
   ensureLoggedIn,
-  launchBrowser,
+  openSession,
   saveStorageState,
 } from "./login.js";
+import {
+  getProfileCredentials,
+  type ProfileContext,
+} from "./profiles.js";
 
 export type CredentialLevel = "green" | "yellow" | "red";
 
@@ -19,10 +21,11 @@ export interface CredentialsStatus {
   emailMasked: string | null;
   checkedAt: string | null;
   checking: boolean;
+  profileId?: string;
 }
 
-function statusPath(): string {
-  return join(getDataDir(), "credentials-status.json");
+function statusPath(profile: ProfileContext): string {
+  return join(profile.dataDir, "credentials-status.json");
 }
 
 function maskEmail(email: string): string {
@@ -32,28 +35,31 @@ function maskEmail(email: string): string {
   return `${keep}***@${domain}`;
 }
 
-function missingStatus(): CredentialsStatus {
+function missingStatus(profile: ProfileContext): CredentialsStatus {
   return {
     level: "yellow",
     label: "Not configured",
-    detail: "Set COURTRESERVE_EMAIL and COURTRESERVE_PASSWORD in .env",
+    detail: `Set ${profile.emailEnv} and ${profile.passwordEnv} in .env`,
     emailMasked: null,
     checkedAt: null,
     checking: false,
+    profileId: profile.id,
   };
 }
 
-export function loadCredentialsStatus(): CredentialsStatus {
+export function loadCredentialsStatus(
+  profile: ProfileContext,
+): CredentialsStatus {
   try {
-    getCredentials();
+    getProfileCredentials(profile);
   } catch {
-    return missingStatus();
+    return missingStatus(profile);
   }
 
-  if (!existsSync(statusPath())) {
+  if (!existsSync(statusPath(profile))) {
     let emailMasked: string | null = null;
     try {
-      emailMasked = maskEmail(getCredentials().email);
+      emailMasked = maskEmail(getProfileCredentials(profile).email);
     } catch {
       emailMasked = null;
     }
@@ -64,12 +70,15 @@ export function loadCredentialsStatus(): CredentialsStatus {
       emailMasked,
       checkedAt: null,
       checking: false,
+      profileId: profile.id,
     };
   }
 
   try {
-    const raw = JSON.parse(readFileSync(statusPath(), "utf8")) as CredentialsStatus;
-    return { ...raw, checking: false };
+    const raw = JSON.parse(
+      readFileSync(statusPath(profile), "utf8"),
+    ) as CredentialsStatus;
+    return { ...raw, checking: false, profileId: profile.id };
   } catch {
     return {
       level: "yellow",
@@ -78,29 +87,46 @@ export function loadCredentialsStatus(): CredentialsStatus {
       emailMasked: null,
       checkedAt: null,
       checking: false,
+      profileId: profile.id,
     };
   }
 }
 
-export function saveCredentialsStatus(status: CredentialsStatus): void {
-  mkdirSync(getDataDir(), { recursive: true });
+export function saveCredentialsStatus(
+  status: CredentialsStatus,
+  profile: ProfileContext,
+): void {
+  mkdirSync(profile.dataDir, { recursive: true });
   const { checking: _checking, ...rest } = status;
-  writeFileSync(statusPath(), JSON.stringify({ ...rest, checking: false }, null, 2));
+  writeFileSync(
+    statusPath(profile),
+    JSON.stringify(
+      { ...rest, checking: false, profileId: profile.id },
+      null,
+      2,
+    ),
+  );
 }
 
-export function markCredentialsChecking(): CredentialsStatus {
-  const current = loadCredentialsStatus();
+export function markCredentialsChecking(
+  profile: ProfileContext,
+): CredentialsStatus {
+  const current = loadCredentialsStatus(profile);
   return {
     ...current,
     checking: true,
     label: "Checking…",
     detail: "Signing in to CourtReserve to verify credentials",
+    profileId: profile.id,
   };
 }
 
-function sessionFileStatus(emailMasked: string | null): CredentialsStatus | null {
+function sessionFileStatus(
+  profile: ProfileContext,
+  emailMasked: string | null,
+): CredentialsStatus | null {
   try {
-    const path = join(getDataDir(), "storage-state.json");
+    const path = join(profile.dataDir, "storage-state.json");
     if (!existsSync(path)) return null;
     const data = JSON.parse(readFileSync(path, "utf8")) as {
       cookies?: Array<{ name: string; expires?: number }>;
@@ -115,44 +141,48 @@ function sessionFileStatus(emailMasked: string | null): CredentialsStatus | null
       return {
         level: "yellow",
         label: "Session expired",
-        detail: "Saved login expired — run npm run login again",
+        detail: `Saved login expired — run npm run login -- --profile ${profile.id}`,
         emailMasked,
         checkedAt: new Date().toISOString(),
         checking: false,
+        profileId: profile.id,
       };
     }
     return {
       level: "green",
       label: "Session saved",
-      detail: "Auth cookie present on disk (use Mac host booker if Podman hits Cloudflare)",
+      detail:
+        "Auth cookie present on disk (use Mac host booker if Podman hits Cloudflare)",
       emailMasked,
       checkedAt: new Date().toISOString(),
       checking: false,
+      profileId: profile.id,
     };
   } catch {
     return null;
   }
 }
 
-export async function verifyCredentials(config: AppConfig): Promise<CredentialsStatus> {
+export async function verifyCredentials(
+  config: AppConfig,
+  profile: ProfileContext,
+): Promise<CredentialsStatus> {
   let emailMasked: string | null = null;
   try {
-    emailMasked = maskEmail(getCredentials().email);
+    emailMasked = maskEmail(getProfileCredentials(profile).email);
   } catch {
-    const status = missingStatus();
-    saveCredentialsStatus(status);
+    const status = missingStatus(profile);
+    saveCredentialsStatus(status, profile);
     return status;
   }
 
-  let browser: Awaited<ReturnType<typeof launchBrowser>> | null = null;
+  let session: Awaited<ReturnType<typeof openSession>> | null = null;
   try {
-    browser = await launchBrowser();
-    const credentials = getCredentials();
-    const context = await createContext(browser);
-    const page = await context.newPage();
+    session = await openSession(profile);
+    const credentials = getProfileCredentials(profile);
+    const page = session.context.pages()[0] ?? (await session.context.newPage());
     await ensureLoggedIn(page, config, credentials);
-    await saveStorageState(context);
-    await context.close();
+    await saveStorageState(session.context, profile);
 
     const status: CredentialsStatus = {
       level: "green",
@@ -161,30 +191,36 @@ export async function verifyCredentials(config: AppConfig): Promise<CredentialsS
       emailMasked,
       checkedAt: new Date().toISOString(),
       checking: false,
+      profileId: profile.id,
     };
-    saveCredentialsStatus(status);
-    log.info("Credential check passed", { emailMasked });
+    saveCredentialsStatus(status, profile);
+    log.info("Credential check passed", {
+      profileId: profile.id,
+      emailMasked,
+    });
     return status;
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     const blocked =
       err instanceof Error &&
-      (err.name === "LoginBlockedError" || /cloudflare|bot check/i.test(message));
+      (err.name === "LoginBlockedError" ||
+        /cloudflare|bot check/i.test(message));
     const placeholder = /example\.com$/i.test(emailMasked ?? "");
-    const launchFailed = /browserType\.launch|Target page, context or browser has been closed/i.test(
-      message,
-    );
+    const launchFailed =
+      /browserType\.launch|Target page, context or browser has been closed|Failed to launch/i.test(
+        message,
+      );
 
-    // Prefer a valid saved session over a failed live probe
-    const fromFile = sessionFileStatus(emailMasked);
+    const fromFile = sessionFileStatus(profile, emailMasked);
     if (fromFile?.level === "green" && (blocked || launchFailed)) {
       const status: CredentialsStatus = {
         ...fromFile,
         detail: blocked
-          ? "Saved session OK. Live check hit Cloudflare/tunnel issue — ensure host proxy is running (./scripts/install-host-proxy-launchagent.sh) or use ./scripts/run-host.sh."
+          ? "Saved session OK. Live check hit Cloudflare — on Mac use ./scripts/run-host.sh (headed persistent Chrome) or re-run ./scripts/chrome-login.sh --profile " +
+            profile.id
           : "Saved session OK (live browser launch failed in this environment).",
       };
-      saveCredentialsStatus(status);
+      saveCredentialsStatus(status, profile);
       return status;
     }
 
@@ -196,31 +232,36 @@ export async function verifyCredentials(config: AppConfig): Promise<CredentialsS
           ? "Placeholder credentials"
           : "Login failed",
       detail: placeholder
-        ? "Update .env with your real CourtReserve email/password, then recreate the container"
+        ? `Update .env (${profile.emailEnv} / ${profile.passwordEnv}), then recreate the container`
         : message,
       emailMasked,
       checkedAt: new Date().toISOString(),
       checking: false,
+      profileId: profile.id,
     };
-    saveCredentialsStatus(status);
-    log.warn("Credential check failed", { detail: status.detail, level: status.level });
+    saveCredentialsStatus(status, profile);
+    log.warn("Credential check failed", {
+      profileId: profile.id,
+      detail: status.detail,
+      level: status.level,
+    });
     return status;
   } finally {
-    if (browser) await browser.close().catch(() => undefined);
+    if (session) await session.close();
   }
 }
 
-/** Update status after another flow already logged in (or failed). */
 export function recordCredentialsResult(
   ok: boolean,
   detail: string,
+  profile: ProfileContext,
 ): CredentialsStatus {
   let emailMasked: string | null = null;
   try {
-    emailMasked = maskEmail(getCredentials().email);
+    emailMasked = maskEmail(getProfileCredentials(profile).email);
   } catch {
-    const status = missingStatus();
-    saveCredentialsStatus(status);
+    const status = missingStatus(profile);
+    saveCredentialsStatus(status, profile);
     return status;
   }
 
@@ -231,7 +272,8 @@ export function recordCredentialsResult(
     emailMasked,
     checkedAt: new Date().toISOString(),
     checking: false,
+    profileId: profile.id,
   };
-  saveCredentialsStatus(status);
+  saveCredentialsStatus(status, profile);
   return status;
 }

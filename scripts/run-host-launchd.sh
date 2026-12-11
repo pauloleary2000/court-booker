@@ -9,8 +9,9 @@ source "$ROOT/.env"
 set +a
 export DATA_DIR="$ROOT/data"
 export CONFIG_PATH="$ROOT/config/programs.yaml"
-export HEADLESS=true
+export HEADLESS="${HEADLESS:-false}"
 export USE_SYSTEM_CHROME=true
+export PERSISTENT_PROFILE="${PERSISTENT_PROFILE:-true}"
 export TZ="${TZ:-America/New_York}"
 export PORT=8787
 exec node --import tsx src/index.ts

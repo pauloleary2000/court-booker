@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AppConfig } from "./types.js";
-import { getDataDir } from "./logger.js";
+import type { ProfileContext } from "./profiles.js";
 
 export interface Selections {
   /** Program name → auto-book enabled */
@@ -15,8 +15,8 @@ export function eventKey(date: string, program: string, startTime: string): stri
   return `${date}|${program}|${startTime}`;
 }
 
-function selectionsPath(): string {
-  return join(getDataDir(), "selections.json");
+function selectionsPath(profile: ProfileContext): string {
+  return join(profile.dataDir, "selections.json");
 }
 
 export function defaultSelections(config: AppConfig): Selections {
@@ -27,15 +27,17 @@ export function defaultSelections(config: AppConfig): Selections {
   return { programs, events: {}, updatedAt: new Date().toISOString() };
 }
 
-export function loadSelections(config: AppConfig): Selections {
-  const path = selectionsPath();
+export function loadSelections(
+  config: AppConfig,
+  profile: ProfileContext,
+): Selections {
+  const path = selectionsPath(profile);
   const defaults = defaultSelections(config);
   if (!existsSync(path)) return defaults;
 
   try {
     const raw = JSON.parse(readFileSync(path, "utf8")) as Partial<Selections>;
     const programs = { ...defaults.programs, ...(raw.programs ?? {}) };
-    // Drop unknown program keys; keep known ones
     for (const name of Object.keys(programs)) {
       if (!config.programs.some((p) => p.name === name)) delete programs[name];
     }
@@ -52,10 +54,13 @@ export function loadSelections(config: AppConfig): Selections {
   }
 }
 
-export function saveSelections(selections: Selections): void {
-  mkdirSync(getDataDir(), { recursive: true });
+export function saveSelections(
+  selections: Selections,
+  profile: ProfileContext,
+): void {
+  mkdirSync(profile.dataDir, { recursive: true });
   selections.updatedAt = new Date().toISOString();
-  writeFileSync(selectionsPath(), JSON.stringify(selections, null, 2));
+  writeFileSync(selectionsPath(profile), JSON.stringify(selections, null, 2));
 }
 
 export function isProgramEnabled(selections: Selections, programName: string): boolean {

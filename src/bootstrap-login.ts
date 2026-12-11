@@ -3,9 +3,9 @@
  *
  * Opens real Chrome (headed). You clear Cloudflare + log in yourself.
  * The script watches for a logged-in session (or you press Enter) and saves
- * data/storage-state.json for the container to reuse.
+ * data/profiles/<id>/storage-state.json for the booker to reuse.
  *
- *   npm run login
+ *   npm run login -- --profile default
  */
 import { createInterface } from "node:readline";
 import { join } from "node:path";
@@ -13,10 +13,21 @@ import { config as loadEnv } from "dotenv";
 import { chromium, type BrowserContext, type Page } from "playwright";
 import { loadConfig } from "./config.js";
 import { recordCredentialsResult } from "./credentials.js";
-import { getDataDir, log } from "./logger.js";
+import { log } from "./logger.js";
 import { isCloudflareChallenge, storageStatePath } from "./login.js";
+import {
+  migrateLegacyProfileData,
+  resolveProfileId,
+  type ProfileContext,
+} from "./profiles.js";
 
 loadEnv();
+
+function parseProfileArg(): string | undefined {
+  const idx = process.argv.indexOf("--profile");
+  if (idx >= 0 && process.argv[idx + 1]) return process.argv[idx + 1];
+  return process.env.PROFILE_ID?.trim() || undefined;
+}
 
 function hasLoginForm(page: Page): Promise<boolean> {
   return page
@@ -50,7 +61,6 @@ async function looksLoggedIn(page: Page, context: BrowserContext): Promise<boole
   if (url.includes("/account/login") || url.includes("/login?")) return false;
   if (await hasLoginForm(page)) return false;
 
-  // Strong URL signals for member portal pages
   const memberPath =
     /\/online\/(calendar|events|bookings|members|payments|reservations|myaccount)/i.test(
       url,
@@ -74,7 +84,6 @@ async function looksLoggedIn(page: Page, context: BrowserContext): Promise<boole
   if (await markers.first().isVisible().catch(() => false)) return true;
 
   if (await hasAuthCookies(context)) {
-    // Cookie present and not on login/CF page
     return !url.includes("login");
   }
 
@@ -92,28 +101,35 @@ async function anyPageLoggedIn(context: BrowserContext): Promise<Page | null> {
   return null;
 }
 
-async function saveSession(context: BrowserContext): Promise<void> {
-  await context.storageState({ path: storageStatePath() });
+async function saveSession(
+  context: BrowserContext,
+  profile: ProfileContext,
+): Promise<void> {
+  const path = storageStatePath(profile);
+  await context.storageState({ path });
   recordCredentialsResult(
     true,
-    `Interactive login saved session to ${storageStatePath()}`,
+    `Interactive login saved session to ${path}`,
+    profile,
   );
-  log.info("Session saved", { path: storageStatePath() });
-  console.log("\n✓ Session saved to", storageStatePath());
-  console.log("  Recreate the container, then Check login in the UI.\n");
+  log.info("Session saved", { profileId: profile.id, path });
+  console.log("\n✓ Session saved for profile", profile.id, "→", path);
+  console.log("  Restart the booker, then Check login in the UI.\n");
 }
 
 async function main(): Promise<void> {
+  migrateLegacyProfileData();
   const config = loadConfig();
-  const dataDir = getDataDir();
-  const profileDir = join(dataDir, "pw-chrome-profile");
+  const profile = resolveProfileId(parseProfileArg());
+  const profileDir = join(profile.dataDir, "pw-chrome-profile");
 
   console.log(`
 ========================================
  CourtReserve interactive login
+ Profile: ${profile.name} (${profile.id})
 ========================================
 1. Chrome will open to the club calendar.
-2. Finish Cloudflare + login if asked.
+2. Finish Cloudflare + login as THIS person.
 3. Navigate to the events/calendar page while logged in.
 4. Press ENTER in this terminal anytime to force-save the session.
 ========================================
@@ -145,7 +161,7 @@ async function main(): Promise<void> {
 
   while (Date.now() < deadline) {
     if (forceSave) {
-      await saveSession(context);
+      await saveSession(context, profile);
       rl.close();
       await context.close();
       return;
@@ -153,7 +169,7 @@ async function main(): Promise<void> {
 
     const loggedPage = await anyPageLoggedIn(context);
     if (loggedPage) {
-      await saveSession(context);
+      await saveSession(context, profile);
       rl.close();
       await context.close();
       return;
@@ -172,9 +188,13 @@ async function main(): Promise<void> {
 
   rl.close();
   await context.close();
-  recordCredentialsResult(false, "Interactive login timed out after 10 minutes");
+  recordCredentialsResult(
+    false,
+    "Interactive login timed out after 10 minutes",
+    profile,
+  );
   throw new Error(
-    "Timed out. Re-run npm run login, open the calendar while logged in, then press ENTER.",
+    `Timed out. Re-run: npm run login -- --profile ${profile.id}`,
   );
 }
 

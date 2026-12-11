@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import type { Browser, Page } from "playwright";
+import type { Page } from "playwright";
 import type { DateTime } from "luxon";
 import type { AppConfig, BookingResult, RunSummary } from "./types.js";
 import {
@@ -7,15 +7,17 @@ import {
   matchEvents,
   openEventHit,
 } from "./calendar.js";
-import { getCredentials } from "./config.js";
 import { getDataDir, log } from "./logger.js";
 import {
-  createContext,
   ensureLoggedIn,
-  launchBrowser,
+  openSession,
   saveStorageState,
 } from "./login.js";
 import { notifyRun } from "./notify.js";
+import {
+  getProfileCredentials,
+  type ProfileContext,
+} from "./profiles.js";
 import {
   eventKey,
   isProgramEnabled,
@@ -371,12 +373,14 @@ async function registerForOpenEvent(
 async function bookMatchingPrograms(
   page: Page,
   config: AppConfig,
+  profile: ProfileContext,
   targetDate: DateTime,
 ): Promise<BookingResult[]> {
   const dateIso = formatDateIso(targetDate);
   const rules = programsForDate(config, targetDate);
   if (rules.length === 0) {
     log.info("No configured programs for target weekday", {
+      profileId: profile.id,
       date: dateIso,
       weekday: targetDate.toFormat("cccc"),
     });
@@ -385,7 +389,7 @@ async function bookMatchingPrograms(
 
   const hits = await collectDayEvents(page, config, targetDate);
   const results: BookingResult[] = [];
-  const selections = loadSelections(config);
+  const selections = loadSelections(config, profile);
 
   for (const rule of rules) {
     if (!isProgramEnabled(selections, rule.name)) {
@@ -439,6 +443,7 @@ async function bookMatchingPrograms(
       }
 
       log.info("Attempting registration", {
+        profileId: profile.id,
         program: rule.name,
         title: hit.title,
         date: dateIso,
@@ -483,43 +488,45 @@ async function bookMatchingPrograms(
 
 export async function runBookingPass(
   config: AppConfig,
-  browser?: Browser,
+  profile: ProfileContext,
 ): Promise<RunSummary> {
   const startedAt = new Date().toISOString();
   const targetDate = targetBookingDate(config);
   const targetIso = formatDateIso(targetDate);
-  const ownsBrowser = !browser;
 
-  let localBrowser = browser;
   const summary: RunSummary = {
     startedAt,
     targetDate: targetIso,
     results: [],
+    profileId: profile.id,
+    profileName: profile.name,
   };
 
+  let session: Awaited<ReturnType<typeof openSession>> | null = null;
   try {
-    const credentials = getCredentials();
-    localBrowser = localBrowser ?? (await launchBrowser());
-    const context = await createContext(localBrowser);
-    const page = await context.newPage();
+    const credentials = getProfileCredentials(profile);
+    session = await openSession(profile);
+    const page = session.context.pages()[0] ?? (await session.context.newPage());
 
     await ensureLoggedIn(page, config, credentials);
-    await saveStorageState(context);
+    await saveStorageState(session.context, profile);
 
-    summary.results = await bookMatchingPrograms(page, config, targetDate);
+    summary.results = (
+      await bookMatchingPrograms(page, config, profile, targetDate)
+    ).map((r) => ({ ...r, profileId: profile.id }));
 
-    await saveStorageState(context);
-    await context.close();
+    await saveStorageState(session.context, profile);
   } catch (err) {
     summary.error = err instanceof Error ? err.message : String(err);
-    log.error("Booking pass failed", { error: summary.error });
+    log.error("Booking pass failed", {
+      profileId: profile.id,
+      error: summary.error,
+    });
   } finally {
-    if (ownsBrowser && localBrowser) {
-      await localBrowser.close();
-    }
+    if (session) await session.close();
   }
 
-  saveLastRun(summary);
+  saveLastRun(summary, profile);
   await notifyRun(summary);
   return summary;
 }

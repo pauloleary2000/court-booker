@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { RunSummary } from "./types.js";
-import { getDataDir } from "./logger.js";
+import type { ProfileContext } from "./profiles.js";
 
 export type EventStatus =
   | "booked"
@@ -33,12 +33,12 @@ export interface DashboardCache {
   refreshError?: string;
 }
 
-function cachePath(): string {
-  return join(getDataDir(), "dashboard-cache.json");
+function cachePath(profile: ProfileContext): string {
+  return join(profile.dataDir, "dashboard-cache.json");
 }
 
-function lastRunPath(): string {
-  return join(getDataDir(), "last-run.json");
+function lastRunPath(profile: ProfileContext): string {
+  return join(profile.dataDir, "last-run.json");
 }
 
 export function emptyCache(): DashboardCache {
@@ -50,8 +50,8 @@ export function emptyCache(): DashboardCache {
   };
 }
 
-export function loadCache(): DashboardCache {
-  const path = cachePath();
+export function loadCache(profile: ProfileContext): DashboardCache {
+  const path = cachePath(profile);
   if (!existsSync(path)) return emptyCache();
   try {
     return { ...emptyCache(), ...JSON.parse(readFileSync(path, "utf8")) };
@@ -60,17 +60,16 @@ export function loadCache(): DashboardCache {
   }
 }
 
-export function saveCache(cache: DashboardCache): void {
-  mkdirSync(getDataDir(), { recursive: true });
-  writeFileSync(cachePath(), JSON.stringify(cache, null, 2));
+export function saveCache(cache: DashboardCache, profile: ProfileContext): void {
+  mkdirSync(profile.dataDir, { recursive: true });
+  writeFileSync(cachePath(profile), JSON.stringify(cache, null, 2));
 }
 
-export function saveLastRun(summary: RunSummary): void {
-  mkdirSync(getDataDir(), { recursive: true });
-  writeFileSync(lastRunPath(), JSON.stringify(summary, null, 2));
-  const cache = loadCache();
+export function saveLastRun(summary: RunSummary, profile: ProfileContext): void {
+  mkdirSync(profile.dataDir, { recursive: true });
+  writeFileSync(lastRunPath(profile), JSON.stringify(summary, null, 2));
+  const cache = loadCache(profile);
   cache.lastRun = summary;
-  // Promote successful bookings into booked list
   for (const r of summary.results) {
     if (r.outcome === "booked" || r.outcome === "already_registered") {
       const id = `${r.date}|${r.program}|unknown`;
@@ -98,13 +97,13 @@ export function saveLastRun(summary: RunSummary): void {
       }
     }
   }
-  saveCache(cache);
+  saveCache(cache, profile);
 }
 
-export function loadLastRun(): RunSummary | null {
-  if (!existsSync(lastRunPath())) return null;
+export function loadLastRun(profile: ProfileContext): RunSummary | null {
+  if (!existsSync(lastRunPath(profile))) return null;
   try {
-    return JSON.parse(readFileSync(lastRunPath(), "utf8")) as RunSummary;
+    return JSON.parse(readFileSync(lastRunPath(profile), "utf8")) as RunSummary;
   } catch {
     return null;
   }

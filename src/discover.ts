@@ -1,15 +1,17 @@
 import { DateTime } from "luxon";
 import type { AppConfig } from "./types.js";
 import { collectDayEvents, matchEvents } from "./calendar.js";
-import { getCredentials } from "./config.js";
 import { recordCredentialsResult } from "./credentials.js";
 import { log } from "./logger.js";
 import {
-  createContext,
   ensureLoggedIn,
-  launchBrowser,
+  openSession,
   saveStorageState,
 } from "./login.js";
+import {
+  getProfileCredentials,
+  type ProfileContext,
+} from "./profiles.js";
 import { eventKey, loadSelections } from "./selections.js";
 import {
   type DashboardCache,
@@ -28,8 +30,11 @@ function minutesToHhmm(mins: number | null, fallback: string): string {
 }
 
 /** Build expected slots from program rules for today .. today+window */
-export function buildExpectedEvents(config: AppConfig): DashboardEvent[] {
-  const selections = loadSelections(config);
+export function buildExpectedEvents(
+  config: AppConfig,
+  profile: ProfileContext,
+): DashboardEvent[] {
+  const selections = loadSelections(config, profile);
   const now = nowInTz(config.timezone).startOf("day");
   const events: DashboardEvent[] = [];
 
@@ -41,7 +46,8 @@ export function buildExpectedEvents(config: AppConfig): DashboardEvent[] {
     for (const rule of config.programs) {
       if (!rule.weekdays.includes(day)) continue;
       const id = eventKey(dateIso, rule.name, rule.startTime);
-      const selected = selections.events[id] ?? selections.programs[rule.name] !== false;
+      const selected =
+        selections.events[id] ?? selections.programs[rule.name] !== false;
 
       let status: DashboardEvent["status"] = "opens_later";
       let detail: string | undefined;
@@ -99,10 +105,12 @@ async function scrapeMyBookings(
     try {
       await page.goto(url, { waitUntil: "domcontentloaded", timeout: 20000 });
       await page.waitForTimeout(1200);
-      const body = ((await page.locator("body").innerText()) || "").replace(/\s+/g, " ");
+      const body = ((await page.locator("body").innerText()) || "").replace(
+        /\s+/g,
+        " ",
+      );
       if (/page not found|404|error/i.test(body) && body.length < 500) continue;
 
-      // Look for nav link to My Bookings
       const myBookings = page
         .locator('a:has-text("My Bookings"), a:has-text("My Reservations")')
         .first();
@@ -124,7 +132,10 @@ async function scrapeMyBookings(
         const matchedProgram = config.programs.find((p) =>
           text.toLowerCase().includes(p.name.toLowerCase()),
         );
-        if (!matchedProgram && !programNames.some((n) => text.toLowerCase().includes(n))) {
+        if (
+          !matchedProgram &&
+          !programNames.some((n) => text.toLowerCase().includes(n))
+        ) {
           continue;
         }
         const program = matchedProgram?.name ?? "Unknown";
@@ -136,11 +147,19 @@ async function scrapeMyBookings(
           const parsed = DateTime.fromFormat(dateMatch[0], "M/d/yyyy", {
             zone: config.timezone,
           }).isValid
-            ? DateTime.fromFormat(dateMatch[0], "M/d/yyyy", { zone: config.timezone })
-            : DateTime.fromJSDate(new Date(dateMatch[0]), { zone: config.timezone });
+            ? DateTime.fromFormat(dateMatch[0], "M/d/yyyy", {
+                zone: config.timezone,
+              })
+            : DateTime.fromJSDate(new Date(dateMatch[0]), {
+                zone: config.timezone,
+              });
           dateIso = parsed.isValid ? formatDateIso(parsed) : dateMatch[0];
         }
-        const id = eventKey(dateIso || `row-${i}`, program, matchedProgram?.startTime ?? "");
+        const id = eventKey(
+          dateIso || `row-${i}`,
+          program,
+          matchedProgram?.startTime ?? "",
+        );
         booked.push({
           id,
           program,
@@ -167,27 +186,31 @@ async function scrapeMyBookings(
   return booked;
 }
 
-export async function refreshDashboard(config: AppConfig): Promise<DashboardCache> {
-  const selections = loadSelections(config);
-  const expected = buildExpectedEvents(config);
+export async function refreshDashboard(
+  config: AppConfig,
+  profile: ProfileContext,
+): Promise<DashboardCache> {
+  const selections = loadSelections(config, profile);
+  const expected = buildExpectedEvents(config, profile);
   const byId = new Map(expected.map((e) => [e.id, e]));
 
   let refreshError: string | undefined;
-  const browser = await launchBrowser();
+  const session = await openSession(profile);
 
   try {
-    const credentials = getCredentials();
-    const context = await createContext(browser);
-    const page = await context.newPage();
+    const credentials = getProfileCredentials(profile);
+    const page = session.context.pages()[0] ?? (await session.context.newPage());
     await ensureLoggedIn(page, config, credentials);
-    await saveStorageState(context);
-    recordCredentialsResult(true, "Login succeeded during refresh");
+    await saveStorageState(session.context, profile);
+    recordCredentialsResult(true, "Login succeeded during refresh", profile);
 
     const now = nowInTz(config.timezone).startOf("day");
 
     for (let offset = 0; offset <= config.bookingWindowDays; offset++) {
       const date = now.plus({ days: offset });
-      const rules = config.programs.filter((p) => p.weekdays.includes(weekdayName(date)));
+      const rules = config.programs.filter((p) =>
+        p.weekdays.includes(weekdayName(date)),
+      );
       if (rules.length === 0) continue;
 
       try {
@@ -208,11 +231,7 @@ export async function refreshDashboard(config: AppConfig): Promise<DashboardCach
 
           matched.forEach((hit, idx) => {
             const start = minutesToHhmm(hit.startMinutes, rule.startTime);
-            const end = minutesToHhmm(
-              hit.endMinutes,
-              rule.endTime,
-            );
-            // Multiple sessions (e.g. both DUPR): unique ids by start + index
+            const end = minutesToHhmm(hit.endMinutes, rule.endTime);
             const id =
               matched.length > 1
                 ? eventKey(dateIso, rule.name, `${start}#${idx}`)
@@ -223,9 +242,10 @@ export async function refreshDashboard(config: AppConfig): Promise<DashboardCach
               selections.events[eventKey(dateIso, rule.name, rule.startTime)] ??
               selections.programs[rule.name] !== false;
 
-            const existing = byId.get(eventKey(dateIso, rule.name, rule.startTime));
-            const status: DashboardEvent["status"] =
-              offset < config.bookingWindowDays ? "available" : "available";
+            const existing = byId.get(
+              eventKey(dateIso, rule.name, rule.startTime),
+            );
+            const status: DashboardEvent["status"] = "available";
 
             const event: DashboardEvent = {
               id,
@@ -271,8 +291,7 @@ export async function refreshDashboard(config: AppConfig): Promise<DashboardCach
       }
     }
 
-    await saveStorageState(context);
-    await context.close();
+    await saveStorageState(session.context, profile);
 
     const cache: DashboardCache = {
       refreshedAt: new Date().toISOString(),
@@ -282,41 +301,47 @@ export async function refreshDashboard(config: AppConfig): Promise<DashboardCach
           : a.date.localeCompare(b.date),
       ),
       booked,
-      lastRun: loadCache().lastRun ?? null,
+      lastRun: loadCache(profile).lastRun ?? null,
       refreshError,
     };
-    saveCache(cache);
+    saveCache(cache, profile);
     return cache;
   } catch (err) {
     refreshError = err instanceof Error ? err.message : String(err);
-    log.error("Dashboard refresh failed", { error: refreshError });
+    log.error("Dashboard refresh failed", {
+      profileId: profile.id,
+      error: refreshError,
+    });
     if (/login failed|credentials|password|still on login/i.test(refreshError)) {
-      recordCredentialsResult(false, refreshError);
+      recordCredentialsResult(false, refreshError, profile);
     }
     const cache: DashboardCache = {
-      ...loadCache(),
+      ...loadCache(profile),
       events: [...byId.values()],
       refreshedAt: new Date().toISOString(),
       refreshError,
     };
-    saveCache(cache);
+    saveCache(cache, profile);
     return cache;
   } finally {
-    await browser.close();
+    await session.close();
   }
 }
 
-export function getDashboard(config: AppConfig): DashboardCache {
-  const cache = loadCache();
+export function getDashboard(
+  config: AppConfig,
+  profile: ProfileContext,
+): DashboardCache {
+  const cache = loadCache(profile);
   if (cache.events.length === 0) {
-    cache.events = buildExpectedEvents(config);
+    cache.events = buildExpectedEvents(config, profile);
   } else {
-    const selections = loadSelections(config);
+    const selections = loadSelections(config, profile);
     for (const ev of cache.events) {
       ev.selected =
         selections.events[ev.id] ?? selections.programs[ev.program] !== false;
     }
   }
-  cache.lastRun = cache.lastRun ?? loadLastRun();
+  cache.lastRun = cache.lastRun ?? loadLastRun(profile);
   return cache;
 }

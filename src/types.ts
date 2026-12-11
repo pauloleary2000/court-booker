@@ -49,6 +49,7 @@ export interface BookingResult {
   title: string;
   outcome: BookingOutcome;
   detail?: string;
+  profileId?: string;
 }
 
 export interface RunSummary {
@@ -56,4 +57,6 @@ export interface RunSummary {
   targetDate: string;
   results: BookingResult[];
   error?: string;
+  profileId?: string;
+  profileName?: string;
 }

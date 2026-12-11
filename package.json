@@ -10,7 +10,7 @@
     "book-once": "node --import tsx src/index.ts --once",
     "login": "node --import tsx src/bootstrap-login.ts",
     "login:chrome": "node --import tsx src/bootstrap-login.ts",
-    "host": "DATA_DIR=./data CONFIG_PATH=./config/programs.yaml HEADLESS=true USE_SYSTEM_CHROME=true PORT=8787 node --import tsx src/index.ts",
+    "host": "DATA_DIR=./data CONFIG_PATH=./config/programs.yaml HEADLESS=false PERSISTENT_PROFILE=true USE_SYSTEM_CHROME=true PORT=8787 node --import tsx src/index.ts",
     "typecheck": "tsc --noEmit"
   },
   "engines": {

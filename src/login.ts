@@ -1,28 +1,142 @@
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import type { Browser, BrowserContext, Page } from "playwright";
 import { chromium } from "playwright";
 import type { AppConfig } from "./types.js";
-import { getDataDir, log } from "./logger.js";
+import { log } from "./logger.js";
+import type { ProfileContext } from "./profiles.js";
 
-export function storageStatePath(): string {
-  return join(getDataDir(), "storage-state.json");
+export function storageStatePath(profile: ProfileContext): string {
+  return join(profile.dataDir, "storage-state.json");
 }
 
-export async function launchBrowser(): Promise<Browser> {
-  const headless = process.env.HEADLESS !== "false";
-  // Prefer system Chrome on Mac host only (not inside Linux containers)
-  const useSystemChrome =
+/** Same directory used by interactive `npm run login`. */
+export function chromeUserDataDir(profile: ProfileContext): string {
+  return join(profile.dataDir, "pw-chrome-profile");
+}
+
+export function shouldUsePersistentProfile(): boolean {
+  if (process.env.PERSISTENT_PROFILE === "true") return true;
+  if (process.env.PERSISTENT_PROFILE === "false") return false;
+  // Default on for Mac host + system Chrome (best Cloudflare odds)
+  return (
+    process.platform === "darwin" && process.env.USE_SYSTEM_CHROME !== "false"
+  );
+}
+
+export function shouldRunHeadless(): boolean {
+  if (process.env.HEADLESS === "false") return false;
+  if (process.env.HEADLESS === "true") return true;
+  // Persistent Mac sessions default to headed
+  if (shouldUsePersistentProfile() && process.platform === "darwin") return false;
+  return true;
+}
+
+function useSystemChrome(): boolean {
+  return (
     process.env.USE_SYSTEM_CHROME === "true" ||
     process.env.PLAYWRIGHT_CHANNEL === "chrome" ||
-    (process.platform === "darwin" && process.env.USE_SYSTEM_CHROME !== "false");
+    (process.platform === "darwin" && process.env.USE_SYSTEM_CHROME !== "false")
+  );
+}
+
+export interface BrowserSession {
+  context: BrowserContext;
+  browser: Browser | null;
+  close: () => Promise<void>;
+}
+
+/** Launch a browser session for a profile (persistent Chrome when enabled). */
+export async function openSession(
+  profile: ProfileContext,
+): Promise<BrowserSession> {
+  const headless = shouldRunHeadless();
+  const systemChrome = useSystemChrome();
+  const proxyServer = process.env.PROXY_SERVER?.trim();
+  const commonArgs = [
+    "--disable-dev-shm-usage",
+    "--no-sandbox",
+    "--disable-blink-features=AutomationControlled",
+  ];
+
+  if (proxyServer) {
+    log.info("Browser using proxy", { proxyServer });
+  }
+
+  if (shouldUsePersistentProfile()) {
+    const userDataDir = chromeUserDataDir(profile);
+    mkdirSync(userDataDir, { recursive: true });
+    const statePath = storageStatePath(profile);
+    // Seed cookies from storage-state only when the profile is still empty
+    const profileHasCookies =
+      existsSync(join(userDataDir, "Default", "Cookies")) ||
+      existsSync(join(userDataDir, "Cookies"));
+    const seedState = existsSync(statePath) && !profileHasCookies;
+    log.info("Launching persistent Chrome", {
+      profileId: profile.id,
+      userDataDir,
+      headless,
+      channel: systemChrome ? "chrome" : "chromium",
+      seedStorageState: seedState,
+    });
+
+    const context = await chromium.launchPersistentContext(userDataDir, {
+      headless,
+      ...(systemChrome ? { channel: "chrome" as const } : {}),
+      ...(proxyServer ? { proxy: { server: proxyServer } } : {}),
+      ...(seedState ? { storageState: statePath } : {}),
+      viewport: { width: 1280, height: 900 },
+      locale: "en-US",
+      timezoneId: process.env.TZ || "America/New_York",
+      args: commonArgs,
+      ignoreDefaultArgs: ["--enable-automation"],
+    });
+
+    return {
+      context,
+      browser: context.browser(),
+      close: async () => {
+        await context.close().catch(() => undefined);
+      },
+    };
+  }
+
+  log.info("Launching ephemeral browser", {
+    profileId: profile.id,
+    headless,
+    channel: systemChrome ? "chrome" : "chromium",
+  });
+
+  const browser = await chromium.launch({
+    headless,
+    ...(systemChrome ? { channel: "chrome" as const } : {}),
+    ...(proxyServer ? { proxy: { server: proxyServer } } : {}),
+    args: commonArgs,
+    ignoreDefaultArgs: ["--enable-automation"],
+  });
+
+  const context = await createContext(browser, profile);
+  return {
+    context,
+    browser,
+    close: async () => {
+      await context.close().catch(() => undefined);
+      await browser.close().catch(() => undefined);
+    },
+  };
+}
+
+/** @deprecated Prefer openSession() for booking / credential flows. */
+export async function launchBrowser(): Promise<Browser> {
+  const headless = shouldRunHeadless();
+  const systemChrome = useSystemChrome();
   const proxyServer = process.env.PROXY_SERVER?.trim();
   if (proxyServer) {
     log.info("Launching browser via proxy", { proxyServer });
   }
   return chromium.launch({
     headless,
-    ...(useSystemChrome ? { channel: "chrome" as const } : {}),
+    ...(systemChrome ? { channel: "chrome" as const } : {}),
     ...(proxyServer ? { proxy: { server: proxyServer } } : {}),
     args: [
       "--disable-dev-shm-usage",
@@ -33,8 +147,11 @@ export async function launchBrowser(): Promise<Browser> {
   });
 }
 
-export async function createContext(browser: Browser): Promise<BrowserContext> {
-  const state = storageStatePath();
+export async function createContext(
+  browser: Browser,
+  profile: ProfileContext,
+): Promise<BrowserContext> {
+  const state = storageStatePath(profile);
   const proxyServer = process.env.PROXY_SERVER?.trim();
   const options = {
     userAgent:
@@ -50,11 +167,28 @@ export async function createContext(browser: Browser): Promise<BrowserContext> {
   return browser.newContext(options);
 }
 
-export async function saveStorageState(context: BrowserContext): Promise<void> {
-  await context.storageState({ path: storageStatePath() });
+export async function saveStorageState(
+  context: BrowserContext,
+  profile: ProfileContext,
+): Promise<void> {
+  mkdirSync(profile.dataDir, { recursive: true });
+  await context.storageState({ path: storageStatePath(profile) });
 }
 
-function looksLoggedIn(page: Page): Promise<boolean> {
+async function looksLoggedIn(page: Page): Promise<boolean> {
+  const url = page.url().toLowerCase();
+  if (!url.includes("courtreserve.com")) return false;
+  if (await isCloudflareChallenge(page)) return false;
+  if (url.includes("/account/login") || url.includes("/login?")) return false;
+
+  if (
+    /\/online\/(calendar|events|bookings|members|payments|reservations|myaccount)/i.test(
+      url,
+    )
+  ) {
+    return true;
+  }
+
   return page
     .locator(
       [
@@ -63,8 +197,10 @@ function looksLoggedIn(page: Page): Promise<boolean> {
         'button:has-text("Log Out")',
         '[href*="LogOff"]',
         '[href*="Logout"]',
+        'a:has-text("My Bookings")',
         ".member-name",
         "#memberDropdown",
+        ".fc-toolbar",
       ].join(", "),
     )
     .first()
@@ -81,8 +217,24 @@ export async function isCloudflareChallenge(page: Page): Promise<boolean> {
     body.includes("performing security verification") ||
     body.includes("cf-turnstile") ||
     body.includes("verify you are not a bot") ||
-    (await page.locator('input[name="cf-turnstile-response"], #challenge-form, iframe[src*="challenges.cloudflare"]').count()) > 0
+    (await page
+      .locator(
+        'input[name="cf-turnstile-response"], #challenge-form, iframe[src*="challenges.cloudflare"]',
+      )
+      .count()) > 0
   );
+}
+
+/** Wait for Cloudflare to clear (longer when headed so Turnstile can finish). */
+async function waitOutCloudflare(page: Page): Promise<boolean> {
+  const headless = shouldRunHeadless();
+  const maxMs = headless ? 8_000 : 45_000;
+  const start = Date.now();
+  while (Date.now() - start < maxMs) {
+    if (!(await isCloudflareChallenge(page))) return true;
+    await page.waitForTimeout(headless ? 1500 : 2000);
+  }
+  return !(await isCloudflareChallenge(page));
 }
 
 export class LoginBlockedError extends Error {
@@ -101,13 +253,13 @@ export async function ensureLoggedIn(
   await page.waitForTimeout(1500);
 
   if (await isCloudflareChallenge(page)) {
-    // Give Turnstile a short chance to clear for warmer sessions
-    await page.waitForTimeout(5000);
-  }
-  if (await isCloudflareChallenge(page)) {
-    throw new LoginBlockedError(
-      "Cloudflare bot check blocked the browser before login. Try again, or run with a warmer session.",
-    );
+    log.info("Cloudflare challenge detected — waiting for clearance");
+    const cleared = await waitOutCloudflare(page);
+    if (!cleared) {
+      throw new LoginBlockedError(
+        "Cloudflare bot check blocked the browser before login. Re-run ./scripts/chrome-login.sh --profile <id> with headed Chrome, or keep PERSISTENT_PROFILE=true HEADLESS=false on the Mac host.",
+      );
+    }
   }
 
   if (await looksLoggedIn(page)) {
@@ -126,22 +278,32 @@ export async function ensureLoggedIn(
   }
 
   if (await isCloudflareChallenge(page)) {
-    await page.waitForTimeout(5000);
+    log.info("Cloudflare on login page — waiting for clearance");
+    const cleared = await waitOutCloudflare(page);
+    if (!cleared) {
+      throw new LoginBlockedError(
+        "Cloudflare bot check blocked the CourtReserve login page.",
+      );
+    }
   }
-  if (await isCloudflareChallenge(page)) {
-    throw new LoginBlockedError(
-      "Cloudflare bot check blocked the CourtReserve login page.",
-    );
+
+  if (await looksLoggedIn(page)) {
+    log.info("Already logged in after CF clearance");
+    return;
   }
 
   log.info("Logging in to CourtReserve member portal");
 
-  const email = page.locator(
-    'input[type="email"], input[name="Email"], input[name="Username"], input[name="UserName"], input#Email, input#Username, input#UserName',
-  ).first();
-  const password = page.locator(
-    'input[type="password"], input[name="Password"], input#Password',
-  ).first();
+  const email = page
+    .locator(
+      'input[type="email"], input[name="Email"], input[name="Username"], input[name="UserName"], input#Email, input#Username, input#UserName',
+    )
+    .first();
+  const password = page
+    .locator(
+      'input[type="password"], input[name="Password"], input#Password',
+    )
+    .first();
 
   try {
     await email.waitFor({ state: "visible", timeout: 20000 });
@@ -158,7 +320,6 @@ export async function ensureLoggedIn(
     await password.fill(credentials.password);
   }
 
-  // Newer member portal uses "Continue"; older uses "Log In"
   const submit = page
     .locator(
       [
@@ -175,7 +336,6 @@ export async function ensureLoggedIn(
   await page.waitForLoadState("domcontentloaded");
   await page.waitForTimeout(2000);
 
-  // Optional email/SMS code step
   const codeInput = page
     .locator(
       'input[name*="Code"], input[name*="code"], input[placeholder*="Code"], input[aria-label*="Code"], input#Code',

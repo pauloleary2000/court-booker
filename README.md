@@ -21,7 +21,7 @@ Cloudflare is happier when container browser traffic egresses through your Mac. 
 ```bash
 cp .env.example .env   # set credentials
 mkdir -p data
-npm run login          # one-time headed login → data/storage-state.json
+npm run login -- --profile default   # → data/profiles/default/storage-state.json
 
 # Keep proxy alive across reboots (run in your Terminal once)
 ./scripts/install-host-proxy-launchagent.sh
@@ -37,7 +37,36 @@ podman logs -f court-booker
 podman rm -f court-booker   # stop
 ```
 
-Session cookies live in `data/storage-state.json`. Fallback if Podman still hits CF: `./scripts/run-host.sh`.
+Session cookies live in `data/profiles/<id>/storage-state.json`. On Mac, prefer host mode with **headed persistent Chrome** (same `pw-chrome-profile` as login):
+
+```bash
+./scripts/run-host.sh          # HEADLESS=false PERSISTENT_PROFILE=true
+./scripts/chrome-login.sh --profile default   # warm the profile once
+```
+
+Fallback if Podman still hits CF: stay on `./scripts/run-host.sh` (don’t rely on headless in the container for booking).
+
+## Multi-account profiles
+
+Each **profile** is a separate CourtReserve login (own email/password, session, selections). Program rules stay shared in `programs.yaml`.
+
+1. Add people in [`config/profiles.yaml`](config/profiles.yaml) (each with `emailEnv` / `passwordEnv`).
+2. Put those env vars in `.env` (see `.env.example`).
+3. Interactive login per person:
+
+```bash
+./scripts/chrome-login.sh --profile jordan
+# or: npm run login -- --profile jordan
+```
+
+4. In the UI, use the profile tabs to switch queues / credential lights. The scheduler runs **enabled** profiles **sequentially** at each burst.
+
+Legacy single-account setup keeps working: profile `default` uses `COURTRESERVE_EMAIL` / `COURTRESERVE_PASSWORD`. Existing root `data/*.json` files migrate into `data/profiles/default/` on startup.
+
+```bash
+npm run book-once -- --profile jordan   # one profile
+npm run book-once                       # all enabled profiles
+```
 
 ## Local run (without container)
 
@@ -45,7 +74,7 @@ Session cookies live in `data/storage-state.json`. Fallback if Podman still hits
 npm install
 npx playwright install chromium
 cp .env.example .env   # add credentials
-npm run book-once      # single pass for today+10 days
+npm run book-once      # single pass for today+10 days (all enabled profiles)
 npm run dev            # always-on scheduler
 ```
 
@@ -53,32 +82,34 @@ npm run dev            # always-on scheduler
 
 The always-on service serves a small dashboard on port **8787**:
 
-- **Recurring programs** — master on/off for each auto-book rule
+- **Profile switcher** — one CourtReserve account at a time
+- **Recurring programs** — master on/off for each auto-book rule (per profile)
 - **Upcoming sessions** — check sessions you want in the booking queue
 - **Already booked** — confirmed registrations (from booker results + My Bookings scrape)
-- **Refresh from CourtReserve** — login + scrape calendar / bookings (uses your `.env` credentials)
+- **Refresh from CourtReserve** — login + scrape calendar / bookings for the active profile
 
-Selections persist in `data/selections.json`. The scheduler only books programs/sessions that are checked.
+Selections persist in `data/profiles/<id>/selections.json`. The scheduler only books programs/sessions that are checked for that profile.
 
 ## Cloudflare / first login
 
 CourtReserve sits behind Cloudflare, which often blocks the container’s headless browser (and can hang on **Continue** if Chrome is started with remote debugging).
 
-Do a one-time **headed** login on your Mac:
+Do a one-time **headed** login on your Mac **per profile**:
 
 ```bash
-./scripts/chrome-login.sh
-# or:  npm run login
+./scripts/chrome-login.sh --profile default
+# or:  npm run login -- --profile default
 ```
 
-A normal Chrome window opens. Finish Cloudflare + member login there. The script saves `data/storage-state.json`, recreates the container, then **Check login** in the UI should turn green.
+A normal Chrome window opens. Finish Cloudflare + member login there. The script saves `data/profiles/<id>/storage-state.json`, then **Check login** in the UI should turn green for that profile.
 
-If Cloudflare **Continue** spins forever: close that window, open your everyday Chrome (no special flags), log into CourtReserve once successfully, then re-run `./scripts/chrome-login.sh`.
+If Cloudflare **Continue** spins forever: close that window, open your everyday Chrome (no special flags), log into CourtReserve once successfully, then re-run the login script for that profile.
 
 ## How scheduling works
 
 - Target date = **today + `bookingWindowDays`** (default 10) in `timezone`
 - Around `windowOpenTime` (default `08:00` club-local), the worker **burst-polls** every `burstIntervalSeconds` for `burstDurationMinutes`
+- Each burst runs a booking pass for every **enabled** profile that has selected programs for that weekday (one after another)
 - Outside that window it idles for `idleIntervalMinutes`
 - A pass also runs on container start so a reboot can catch up
 
