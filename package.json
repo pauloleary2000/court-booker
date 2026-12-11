@@ -1,0 +1,31 @@
+{
+  "name": "court-booker",
+  "version": "1.0.0",
+  "description": "Auto-book CourtReserve events when the 10-day window opens",
+  "type": "module",
+  "scripts": {
+    "build": "tsc",
+    "start": "node dist/index.js",
+    "dev": "node --import tsx src/index.ts",
+    "book-once": "node --import tsx src/index.ts --once",
+    "login": "node --import tsx src/bootstrap-login.ts",
+    "login:chrome": "node --import tsx src/bootstrap-login.ts",
+    "host": "DATA_DIR=./data CONFIG_PATH=./config/programs.yaml HEADLESS=true USE_SYSTEM_CHROME=true PORT=8787 node --import tsx src/index.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.7",
+    "luxon": "^3.5.0",
+    "playwright": "1.50.1",
+    "yaml": "^2.7.0"
+  },
+  "devDependencies": {
+    "@types/luxon": "^3.4.2",
+    "@types/node": "^22.13.4",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.3"
+  }
+}

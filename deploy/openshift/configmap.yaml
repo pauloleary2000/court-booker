@@ -1,0 +1,36 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: court-booker-config
+  labels:
+    app: court-booker
+data:
+  programs.yaml: |
+    orgId: "13564"
+    calendarUrl: "https://app.courtreserve.com/Online/Calendar/Events/13564"
+    eventsListUrl: "https://app.courtreserve.com/Online/Events/List/13564"
+    loginUrl: "https://app.courtreserve.com/Account/Login"
+    timezone: "America/New_York"
+    bookingWindowDays: 10
+    windowOpenTime: "08:00"
+    burstDurationMinutes: 10
+    burstIntervalSeconds: 10
+    idleIntervalMinutes: 30
+    joinWaitlist: false
+    attemptPayment: true
+    programs:
+      - name: "Set Partners"
+        weekdays: [Monday]
+        startTime: "19:00"
+        endTime: "21:00"
+        bookAllMatches: true
+      - name: "Fall DUPR League"
+        weekdays: [Wednesday]
+        startTime: "17:00"
+        endTime: "19:00"
+        bookAllMatches: true
+      - name: "Ruler of the Court"
+        weekdays: [Thursday]
+        startTime: "17:00"
+        endTime: "19:00"
+        bookAllMatches: true

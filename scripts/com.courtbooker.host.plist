@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+  <dict>
+    <key>Label</key>
+    <string>com.courtbooker.host</string>
+    <key>WorkingDirectory</key>
+    <string>/Users/poleary/work/dev/pickleball/court-booker/court-booker</string>
+    <key>ProgramArguments</key>
+    <array>
+      <string>/Users/poleary/work/dev/pickleball/court-booker/court-booker/tools/node/bin/node</string>
+      <string>--import</string>
+      <string>tsx</string>
+      <string>src/index.ts</string>
+    </array>
+    <key>EnvironmentVariables</key>
+    <dict>
+      <key>PATH</key>
+      <string>/Users/poleary/work/dev/pickleball/court-booker/court-booker/tools/node/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+      <key>DATA_DIR</key>
+      <string>/Users/poleary/work/dev/pickleball/court-booker/court-booker/data</string>
+      <key>CONFIG_PATH</key>
+      <string>/Users/poleary/work/dev/pickleball/court-booker/court-booker/config/programs.yaml</string>
+      <key>HEADLESS</key>
+      <string>true</string>
+      <key>USE_SYSTEM_CHROME</key>
+      <string>true</string>
+      <key>TZ</key>
+      <string>America/New_York</string>
+      <key>PORT</key>
+      <string>8787</string>
+      <key>NODE_ENV</key>
+      <string>production</string>
+    </dict>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>StandardOutPath</key>
+    <string>/Users/poleary/work/dev/pickleball/court-booker/court-booker/data/host-booker.log</string>
+    <key>StandardErrorPath</key>
+    <string>/Users/poleary/work/dev/pickleball/court-booker/court-booker/data/host-booker.err.log</string>
+  </dict>
+</plist>

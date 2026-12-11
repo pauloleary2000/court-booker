@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Court Booker</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Outfit:wght@400;560;700&family=Source+Serif+4:opsz,wght@8..60,600&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <div class="atmosphere" aria-hidden="true"></div>
+    <main class="shell">
+      <header class="hero">
+        <p class="brand">Court Booker</p>
+        <h1>Your pickleball queue</h1>
+        <p class="lede">
+          See what’s booked, what’s open in the 10-day window, and check the
+          sessions you want auto-booked.
+        </p>
+        <div class="actions">
+          <button type="button" id="refreshBtn" class="btn primary">
+            Refresh from CourtReserve
+          </button>
+          <button type="button" id="credCheckBtn" class="btn ghost">
+            Check login
+          </button>
+          <p id="meta" class="meta"></p>
+        </div>
+        <div
+          id="credStatus"
+          class="cred-status yellow"
+          role="status"
+          aria-live="polite"
+        >
+          <span class="cred-dot" aria-hidden="true"></span>
+          <div class="cred-copy">
+            <strong id="credLabel">Credentials</strong>
+            <span id="credDetail">Checking status…</span>
+          </div>
+        </div>
+      </header>
+
+      <section class="panel schedule-panel" aria-labelledby="schedule-heading">
+        <div class="panel-head">
+          <h2 id="schedule-heading">Next scheduled bookings</h2>
+          <p id="scheduleLead">When the booker will attempt your checked programs.</p>
+        </div>
+        <ul id="scheduleList" class="schedule-list"></ul>
+      </section>
+
+      <section class="panel" aria-labelledby="programs-heading">
+        <div class="panel-head">
+          <h2 id="programs-heading">Recurring programs</h2>
+          <p>Master switches for auto-booking rules.</p>
+        </div>
+        <ul id="programList" class="checklist"></ul>
+      </section>
+
+      <section class="panel" aria-labelledby="available-heading">
+        <div class="panel-head">
+          <h2 id="available-heading">Upcoming sessions</h2>
+          <p>Check a session to add it to your booking queue.</p>
+        </div>
+        <ul id="availableList" class="checklist sessions"></ul>
+      </section>
+
+      <section class="panel" aria-labelledby="booked-heading">
+        <div class="panel-head">
+          <h2 id="booked-heading">Already booked</h2>
+          <p>Confirmed registrations the booker knows about.</p>
+        </div>
+        <ul id="bookedList" class="checklist sessions"></ul>
+      </section>
+
+      <p id="toast" class="toast" hidden></p>
+    </main>
+    <script src="/app.js" type="module"></script>
+  </body>
+</html>

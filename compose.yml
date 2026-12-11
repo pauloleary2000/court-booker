@@ -1,0 +1,23 @@
+services:
+  court-booker:
+    build:
+      context: .
+      dockerfile: Containerfile
+    container_name: court-booker
+    restart: always
+    env_file:
+      - .env
+    environment:
+      DATA_DIR: /app/data
+      CONFIG_PATH: /app/config/programs.yaml
+      HEADLESS: "true"
+      TZ: America/New_York
+      PORT: "8787"
+      # Egress via Mac host CONNECT proxy (start with ./scripts/install-host-proxy-launchagent.sh)
+      PROXY_SERVER: http://host.containers.internal:8888
+      USE_SYSTEM_CHROME: "false"
+    ports:
+      - "8787:8787"
+    volumes:
+      - ./config:/app/config:ro
+      - ./data:/app/data:z

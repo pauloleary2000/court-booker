@@ -1,0 +1,15 @@
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: court-booker
+  labels:
+    app: court-booker
+spec:
+  to:
+    kind: Service
+    name: court-booker
+  port:
+    targetPort: http
+  tls:
+    termination: edge
+    insecureEdgeTerminationPolicy: Redirect

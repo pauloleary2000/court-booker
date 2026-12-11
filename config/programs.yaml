@@ -1,0 +1,44 @@
+orgId: "13564"
+calendarUrl: "https://app.courtreserve.com/Online/Calendar/Events/13564"
+# Fallback list view when calendar CSS differs by club
+eventsListUrl: "https://app.courtreserve.com/Online/Events/List/13564"
+loginUrl: "https://app.courtreserve.com/Account/Login"
+timezone: "America/New_York"
+
+# Days ahead when new event dates become bookable
+bookingWindowDays: 10
+
+# Club-local time when the next day's window typically opens
+# Observed: Mon Dec 21 "Set Partners" unlocks ~8:00 AM (10 days out)
+windowOpenTime: "08:00"
+
+# Polling: burst right after window open, then idle
+burstDurationMinutes: 10
+burstIntervalSeconds: 10
+idleIntervalMinutes: 30
+
+# Join waitlist if event is full (default false)
+joinWaitlist: false
+
+# Attempt checkout with a saved payment profile when required
+attemptPayment: true
+
+programs:
+  - name: "Set Partners"
+    weekdays: [Monday]
+    startTime: "19:00"
+    endTime: "21:00"
+    # Book every matching instance that day
+    bookAllMatches: true
+
+  - name: "Fall DUPR League"
+    weekdays: [Wednesday]
+    startTime: "17:00"
+    endTime: "19:00"
+    bookAllMatches: true
+
+  - name: "Ruler of the Court"
+    weekdays: [Thursday]
+    startTime: "17:00"
+    endTime: "19:00"
+    bookAllMatches: true
