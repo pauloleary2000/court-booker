@@ -53,7 +53,7 @@ export function isInBurstWindow(
 
 /** Parse times like "7:00 PM", "19:00", "5-7pm" fragments into minutes. */
 export function parseDisplayTimeToMinutes(text: string): number | null {
-  const cleaned = text.trim();
+  const cleaned = text.trim().replace(/\./g, "");
   const m24 = cleaned.match(/^(\d{1,2}):(\d{2})$/);
   if (m24) {
     return Number(m24[1]) * 60 + Number(m24[2]);

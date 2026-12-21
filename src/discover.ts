@@ -20,7 +20,12 @@ import {
   loadLastRun,
   saveCache,
 } from "./store.js";
-import { formatDateIso, nowInTz, weekdayName } from "./time.js";
+import {
+  formatDateIso,
+  nowInTz,
+  parseDisplayTimeToMinutes,
+  weekdayName,
+} from "./time.js";
 
 function minutesToHhmm(mins: number | null, fallback: string): string {
   if (mins == null || Number.isNaN(mins)) return fallback;
@@ -87,100 +92,122 @@ export function buildExpectedEvents(
   return events;
 }
 
+function parseBookingDateIso(
+  text: string,
+  timezone: string,
+): { dateIso: string; startTime: string; endTime: string } {
+  // e.g. "Mon., Dec. 21st, 7:00 p.m. - 9:00 p.m." (year often omitted)
+  const dateMatch = text.match(
+    /(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?:\.?,?\s+(\d{4}))?/i,
+  );
+  let dateIso = "";
+  if (dateMatch) {
+    const now = nowInTz(timezone);
+    const year = dateMatch[3] ? Number(dateMatch[3]) : now.year;
+    const raw = `${dateMatch[1]} ${dateMatch[2]} ${year}`;
+    let parsed = DateTime.fromFormat(raw, "MMM d yyyy", { zone: timezone });
+    // If month/day already passed this year and no explicit year, roll to next year
+    if (parsed.isValid && !dateMatch[3] && parsed < now.startOf("day")) {
+      parsed = parsed.plus({ years: 1 });
+    }
+    if (parsed.isValid) dateIso = formatDateIso(parsed);
+  }
+
+  const timeRange = text.match(
+    /(\d{1,2}:\d{2}\s*[ap]\.?m\.?)\s*[-–—]\s*(\d{1,2}:\d{2}\s*[ap]\.?m\.?)/i,
+  );
+  const startMins = timeRange
+    ? parseDisplayTimeToMinutes(timeRange[1])
+    : null;
+  const endMins = timeRange ? parseDisplayTimeToMinutes(timeRange[2]) : null;
+  const toHhmm = (mins: number | null) => {
+    if (mins == null) return "";
+    return `${String(Math.floor(mins / 60)).padStart(2, "0")}:${String(mins % 60).padStart(2, "0")}`;
+  };
+
+  return {
+    dateIso,
+    startTime: toHhmm(startMins),
+    endTime: toHhmm(endMins),
+  };
+}
+
 async function scrapeMyBookings(
   page: import("playwright").Page,
   config: AppConfig,
 ): Promise<DashboardEvent[]> {
-  const candidates = [
-    `https://app.courtreserve.com/Online/Members/Bookings/${config.orgId}`,
-    `https://app.courtreserve.com/Online/MyAccount/MyBookings/${config.orgId}`,
-    `https://app.courtreserve.com/Online/MyReservations/${config.orgId}`,
-    `https://app.courtreserve.com/Online/Calendar/Events/${config.orgId}`,
-  ];
-
+  // Mobile member shell: Account → My Bookings
+  const url = `https://app.courtreserve.com/Online/Bookings/List/${config.orgId}`;
   const booked: DashboardEvent[] = [];
-  const programNames = config.programs.map((p) => p.name.toLowerCase());
 
-  for (const url of candidates.slice(0, 3)) {
-    try {
-      await page.goto(url, { waitUntil: "domcontentloaded", timeout: 20000 });
-      await page.waitForTimeout(1200);
-      const body = ((await page.locator("body").innerText()) || "").replace(
-        /\s+/g,
-        " ",
-      );
-      if (/page not found|404|error/i.test(body) && body.length < 500) continue;
+  try {
+    await page.goto(url, { waitUntil: "domcontentloaded", timeout: 30000 });
+    await page.waitForTimeout(1500);
 
-      const myBookings = page
-        .locator('a:has-text("My Bookings"), a:has-text("My Reservations")')
-        .first();
-      if (await myBookings.isVisible().catch(() => false)) {
-        await myBookings.click();
-        await page.waitForLoadState("domcontentloaded");
-        await page.waitForTimeout(1000);
-      }
+    // Ensure Active tab
+    const activeTab = page.locator('text=Active').first();
+    if (await activeTab.isVisible().catch(() => false)) {
+      await activeTab.click().catch(() => undefined);
+      await page.waitForTimeout(500);
+    }
 
-      const rows = page.locator(
-        "table tbody tr, .booking-item, .reservation-item, .card, .list-group-item",
-      );
-      const count = await rows.count();
-      for (let i = 0; i < Math.min(count, 80); i++) {
-        const text = ((await rows.nth(i).innerText().catch(() => "")) || "")
-          .replace(/\s+/g, " ")
-          .trim();
-        if (!text) continue;
-        const matchedProgram = config.programs.find((p) =>
-          text.toLowerCase().includes(p.name.toLowerCase()),
-        );
-        if (
-          !matchedProgram &&
-          !programNames.some((n) => text.toLowerCase().includes(n))
-        ) {
-          continue;
-        }
-        const program = matchedProgram?.name ?? "Unknown";
-        const dateMatch = text.match(
-          /(\d{1,2}\/\d{1,2}\/\d{2,4})|(\d{4}-\d{2}-\d{2})|(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{1,2},?\s+\d{4}/i,
-        );
-        let dateIso = "";
-        if (dateMatch) {
-          const parsed = DateTime.fromFormat(dateMatch[0], "M/d/yyyy", {
-            zone: config.timezone,
-          }).isValid
-            ? DateTime.fromFormat(dateMatch[0], "M/d/yyyy", {
-                zone: config.timezone,
-              })
-            : DateTime.fromJSDate(new Date(dateMatch[0]), {
-                zone: config.timezone,
-              });
-          dateIso = parsed.isValid ? formatDateIso(parsed) : dateMatch[0];
-        }
-        const id = eventKey(
-          dateIso || `row-${i}`,
-          program,
-          matchedProgram?.startTime ?? "",
-        );
-        booked.push({
-          id,
-          program,
-          title: text.slice(0, 120),
-          date: dateIso,
-          weekday: dateIso
-            ? weekdayName(DateTime.fromISO(dateIso, { zone: config.timezone }))
-            : "",
-          startTime: matchedProgram?.startTime ?? "",
-          endTime: matchedProgram?.endTime ?? "",
-          status: "booked",
-          selected: true,
-        });
-      }
-      if (booked.length > 0) break;
-    } catch (err) {
-      log.warn("My Bookings scrape attempt failed", {
+    const body = ((await page.locator("body").innerText().catch(() => "")) || "")
+      .replace(/\r/g, "");
+    if (!/my bookings/i.test(body)) {
+      log.warn("My Bookings page unexpected content", {
         url,
-        error: err instanceof Error ? err.message : String(err),
+        snippet: body.slice(0, 200),
+      });
+      return booked;
+    }
+
+    // Split on Edit actions that terminate each card
+    const chunks = body.split(
+      /(?:Edit Registration|Edit Waitlist|Edit Reservation)\s*/i,
+    );
+    for (const [i, chunk] of chunks.entries()) {
+      const text = chunk.replace(/\s+/g, " ").trim();
+      if (!text || text.length < 10) continue;
+
+      const matchedProgram = config.programs.find((p) =>
+        text.toLowerCase().includes(p.name.toLowerCase()),
+      );
+      if (!matchedProgram) continue;
+
+      const waitlisted = /waitlisted/i.test(text);
+      const { dateIso, startTime, endTime } = parseBookingDateIso(
+        text,
+        config.timezone,
+      );
+      const start = startTime || matchedProgram.startTime;
+      const id = eventKey(dateIso || `booking-${i}`, matchedProgram.name, start);
+
+      booked.push({
+        id,
+        program: matchedProgram.name,
+        title: matchedProgram.name,
+        date: dateIso,
+        weekday: dateIso
+          ? weekdayName(DateTime.fromISO(dateIso, { zone: config.timezone }))
+          : "",
+        startTime: start,
+        endTime: endTime || matchedProgram.endTime,
+        status: waitlisted ? "waitlisted" : "booked",
+        detail: waitlisted ? "Waitlisted" : "Active registration",
+        selected: true,
       });
     }
+
+    log.info("My Bookings scrape", {
+      url,
+      count: booked.length,
+      items: booked.map((b) => `${b.date} ${b.program} ${b.status}`),
+    });
+  } catch (err) {
+    log.warn("My Bookings scrape failed", {
+      url,
+      error: err instanceof Error ? err.message : String(err),
+    });
   }
 
   return booked;
@@ -204,6 +231,47 @@ export async function refreshDashboard(
     await saveStorageState(session.context, profile);
     recordCredentialsResult(true, "Login succeeded during refresh", profile);
 
+    // My Bookings first (authoritative for registered/waitlisted) — before slow calendar days
+    const booked = await scrapeMyBookings(page, config);
+    for (const b of booked) {
+      for (const [id, ev] of byId) {
+        if (
+          ev.program === b.program &&
+          ev.date &&
+          b.date &&
+          ev.date === b.date
+        ) {
+          ev.status = b.status === "waitlisted" ? "waitlisted" : "booked";
+          ev.detail = b.detail ?? ev.detail;
+          byId.set(id, ev);
+        }
+      }
+      if (
+        b.date &&
+        ![...byId.values()].some(
+          (ev) => ev.program === b.program && ev.date === b.date,
+        )
+      ) {
+        byId.set(b.id, { ...b, selected: true });
+      }
+    }
+
+    // Persist early so the UI can show booked/waitlisted even if calendar days hang
+    saveCache(
+      {
+        refreshedAt: new Date().toISOString(),
+        events: [...byId.values()].sort((a, b) =>
+          a.date === b.date
+            ? a.startTime.localeCompare(b.startTime)
+            : a.date.localeCompare(b.date),
+        ),
+        booked,
+        lastRun: loadCache(profile).lastRun ?? null,
+        refreshError: undefined,
+      },
+      profile,
+    );
+
     const now = nowInTz(config.timezone).startOf("day");
 
     for (let offset = 0; offset <= config.bookingWindowDays; offset++) {
@@ -223,8 +291,10 @@ export async function refreshDashboard(
             const id = eventKey(dateIso, rule.name, rule.startTime);
             const ev = byId.get(id);
             if (ev && offset === config.bookingWindowDays) {
-              ev.status = "opens_later";
-              ev.detail = "Not listed yet on calendar";
+              if (ev.status !== "booked" && ev.status !== "waitlisted") {
+                ev.status = "opens_later";
+                ev.detail = "Not listed yet on calendar";
+              }
             }
             continue;
           }
@@ -245,7 +315,11 @@ export async function refreshDashboard(
             const existing = byId.get(
               eventKey(dateIso, rule.name, rule.startTime),
             );
-            const status: DashboardEvent["status"] = "available";
+            const prior = byId.get(id) ?? existing;
+            const status: DashboardEvent["status"] =
+              prior?.status === "booked" || prior?.status === "waitlisted"
+                ? prior.status
+                : "available";
 
             const event: DashboardEvent = {
               id,
@@ -256,12 +330,24 @@ export async function refreshDashboard(
               startTime: start,
               endTime: end,
               status,
-              detail: hit.rawText.slice(0, 160),
+              detail:
+                status === "booked" || status === "waitlisted"
+                  ? prior?.detail
+                  : hit.rawText.slice(0, 160),
               selected,
             };
 
             if (matched.length === 1 && existing) {
-              byId.set(existing.id, { ...existing, ...event, id: existing.id });
+              byId.set(existing.id, {
+                ...existing,
+                ...event,
+                id: existing.id,
+                status:
+                  existing.status === "booked" ||
+                  existing.status === "waitlisted"
+                    ? existing.status
+                    : event.status,
+              });
             } else {
               byId.set(id, event);
               if (existing && matched.length > 1) byId.delete(existing.id);
@@ -273,21 +359,6 @@ export async function refreshDashboard(
           date: formatDateIso(date),
           error: err instanceof Error ? err.message : String(err),
         });
-      }
-    }
-
-    const booked = await scrapeMyBookings(page, config);
-    for (const b of booked) {
-      for (const [id, ev] of byId) {
-        if (
-          ev.program === b.program &&
-          ev.date &&
-          b.date &&
-          ev.date === b.date
-        ) {
-          ev.status = "booked";
-          byId.set(id, ev);
-        }
       }
     }
 

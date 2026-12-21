@@ -44,7 +44,9 @@ export async function runScheduler(config: AppConfig): Promise<void> {
     profiles: enabledProfiles().map((p) => p.id),
   });
 
-  if (anyProfileShouldRun(config)) {
+  if (process.env.SKIP_STARTUP_BOOKING === "true") {
+    log.info("Startup booking skipped (SKIP_STARTUP_BOOKING=true)");
+  } else if (anyProfileShouldRun(config)) {
     log.info("Startup booking passes");
     await safePasses(config);
   } else {

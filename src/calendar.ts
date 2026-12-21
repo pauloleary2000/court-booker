@@ -48,48 +48,84 @@ async function goToDate(page: Page, config: AppConfig, date: DateTime): Promise<
     await page.waitForTimeout(1200);
   }
 
-  // FullCalendar next/prev until title matches target month/day when needed
-  const toolbarTitle = page.locator(".fc-toolbar-title, .calendar-title, h2").first();
-  const targetLabel = date.toFormat("MMMM d, yyyy");
-  const shortLabel = date.toFormat("MMM d");
-
-  for (let i = 0; i < 20; i++) {
-    const titleText = ((await toolbarTitle.textContent()) ?? "").trim();
-    if (
-      titleText.includes(targetLabel) ||
-      titleText.includes(shortLabel) ||
-      titleText.includes(date.toFormat("MMMM yyyy"))
-    ) {
-      // If month view, also click the day cell when present
-      const dayCell = page
-        .locator(
-          `.fc-daygrid-day[data-date="${iso}"], td[data-date="${iso}"], [data-date="${iso}"]`,
-        )
-        .first();
-      if (await dayCell.isVisible().catch(() => false)) {
-        await dayCell.click();
-        await page.waitForTimeout(800);
-      }
-      break;
-    }
-
-    const next = page
+  // Mobile shell: "Select date" readonly textbox (Ant DatePicker)
+  const mobileDate = page
+    .locator(
+      'input[placeholder="Select date"], input[aria-label*="date" i], .ant-picker input',
+    )
+    .first();
+  if (await mobileDate.isVisible().catch(() => false)) {
+    await mobileDate.click({ clickCount: 1 }).catch(() => undefined);
+    await page.waitForTimeout(400);
+    // Prefer typing US date then Enter; also try clicking day cell if panel opens
+    await mobileDate.fill(us).catch(() => undefined);
+    await mobileDate.press("Enter").catch(() => undefined);
+    await page.waitForTimeout(800);
+    const dayCell = page
       .locator(
-        "button.fc-next-button, .fc-next-button, button:has-text(\">\"), a:has-text(\">\")",
+        `.ant-picker-cell[title="${iso}"], td[title="${iso}"], [data-date="${iso}"]`,
       )
       .first();
-    if (!(await next.isVisible().catch(() => false))) break;
-    await next.click();
-    await page.waitForTimeout(600);
+    if (await dayCell.isVisible().catch(() => false)) {
+      await dayCell.click().catch(() => undefined);
+      await page.waitForTimeout(600);
+    }
+    log.info("Calendar navigated (mobile date)", { targetDate: iso });
+    return;
+  }
+
+  // FullCalendar next/prev until title matches (desktop) — short timeout so refresh doesn't hang
+  const toolbarTitle = page.locator(".fc-toolbar-title, .calendar-title").first();
+  const hasToolbar = await toolbarTitle
+    .waitFor({ state: "visible", timeout: 2500 })
+    .then(() => true)
+    .catch(() => false);
+
+  if (hasToolbar) {
+    const targetLabel = date.toFormat("MMMM d, yyyy");
+    const shortLabel = date.toFormat("MMM d");
+
+    for (let i = 0; i < 20; i++) {
+      const titleText = ((await toolbarTitle.textContent().catch(() => "")) ?? "").trim();
+      if (
+        titleText.includes(targetLabel) ||
+        titleText.includes(shortLabel) ||
+        titleText.includes(date.toFormat("MMMM yyyy"))
+      ) {
+        const dayCell = page
+          .locator(
+            `.fc-daygrid-day[data-date="${iso}"], td[data-date="${iso}"], [data-date="${iso}"]`,
+          )
+          .first();
+        if (await dayCell.isVisible().catch(() => false)) {
+          await dayCell.click();
+          await page.waitForTimeout(800);
+        }
+        break;
+      }
+
+      const next = page
+        .locator(
+          "button.fc-next-button, .fc-next-button, button:has-text(\">\"), a:has-text(\">\")",
+        )
+        .first();
+      if (!(await next.isVisible().catch(() => false))) break;
+      await next.click();
+      await page.waitForTimeout(600);
+    }
   }
 
   log.info("Calendar navigated", { targetDate: iso });
 }
 
 function extractTimes(text: string): { start: number | null; end: number | null } {
-  // e.g. "5:00 PM - 7:00 PM", "17:00-19:00", "7pm-9pm"
+  // e.g. "5:00 PM - 7:00 PM", "7:00 p.m. - 9:00 p.m.", "17:00-19:00"
+  const ampm = String.raw`(?:[ap]\.?m\.?)`;
   const range = text.match(
-    /(\d{1,2}:\d{2}\s*(?:AM|PM)?)\s*[-–—to]+\s*(\d{1,2}:\d{2}\s*(?:AM|PM)?)/i,
+    new RegExp(
+      String.raw`(\d{1,2}:\d{2}\s*${ampm}?)\s*[-–—to]+\s*(\d{1,2}:\d{2}\s*${ampm}?)`,
+      "i",
+    ),
   );
   if (range) {
     return {
@@ -97,7 +133,9 @@ function extractTimes(text: string): { start: number | null; end: number | null 
       end: parseDisplayTimeToMinutes(range[2]),
     };
   }
-  const single = text.match(/(\d{1,2}:\d{2}\s*(?:AM|PM))/i);
+  const single = text.match(
+    new RegExp(String.raw`(\d{1,2}:\d{2}\s*${ampm})`, "i"),
+  );
   if (single) {
     return { start: parseDisplayTimeToMinutes(single[1]), end: null };
   }

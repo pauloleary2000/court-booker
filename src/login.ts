@@ -46,8 +46,49 @@ export interface BrowserSession {
   close: () => Promise<void>;
 }
 
-/** Launch a browser session for a profile (persistent Chrome when enabled). */
+/** One persistent Chrome profile can only be open once — serialize sessions. */
+const profileLocks = new Map<string, Promise<void>>();
+
+/**
+ * Launch a browser session for a profile (persistent Chrome when enabled).
+ * Holds a per-profile lock until session.close() so refresh/booking never
+ * fight over the same Chrome user-data-dir.
+ */
 export async function openSession(
+  profile: ProfileContext,
+): Promise<BrowserSession> {
+  const prev = profileLocks.get(profile.id) ?? Promise.resolve();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  profileLocks.set(
+    profile.id,
+    prev.then(() => gate).catch(() => gate),
+  );
+  await prev.catch(() => undefined);
+
+  try {
+    const session = await openSessionUnlocked(profile);
+    const innerClose = session.close;
+    let closed = false;
+    session.close = async () => {
+      if (closed) return;
+      closed = true;
+      try {
+        await innerClose();
+      } finally {
+        release();
+      }
+    };
+    return session;
+  } catch (err) {
+    release();
+    throw err;
+  }
+}
+
+async function openSessionUnlocked(
   profile: ProfileContext,
 ): Promise<BrowserSession> {
   const headless = shouldRunHeadless();
