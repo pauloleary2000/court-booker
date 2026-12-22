@@ -16,13 +16,18 @@ spec:
   destination:
     server: https://kubernetes.default.svc
     namespace: court-booker
-  # ImageStream triggers mutate Deployment image; don't let Argo revert it.
+  # OpenShift mutates Deployment image (IS triggers) and BuildConfig triggers.
   ignoreDifferences:
     - group: apps
       kind: Deployment
       jsonPointers:
         - /spec/template/spec/containers/0/image
         - /metadata/annotations
+    - group: build.openshift.io
+      kind: BuildConfig
+      jqPathExpressions:
+        - .spec.triggers
+        - .status
   syncPolicy:
     automated:
       prune: true
