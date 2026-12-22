@@ -25,9 +25,12 @@ spec:
         - /metadata/annotations
     - group: build.openshift.io
       kind: BuildConfig
-      jqPathExpressions:
-        - .spec.triggers
-        - .status
+      jsonPointers:
+        - /spec/triggers
+        - /spec/nodeSelector
+        - /spec/resources
+        - /spec/postCommit
+        - /status
   syncPolicy:
     automated:
       prune: true
