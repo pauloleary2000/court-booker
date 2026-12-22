@@ -10,7 +10,6 @@ spec:
     git:
       uri: https://github.com/pauloleary2000/court-booker.git
       ref: main
-    contextDir: ""
   strategy:
     type: Docker
     dockerStrategy:
@@ -21,7 +20,6 @@ spec:
       name: court-booker:latest
   triggers:
     - type: ConfigChange
-    - type: ImageChange
   runPolicy: Serial
   successfulBuildsHistoryLimit: 3
   failedBuildsHistoryLimit: 3
