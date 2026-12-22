@@ -34,3 +34,10 @@ data:
         startTime: "17:00"
         endTime: "19:00"
         bookAllMatches: true
+  profiles.yaml: |
+    profiles:
+      - id: default
+        name: Default
+        enabled: true
+        emailEnv: COURTRESERVE_EMAIL
+        passwordEnv: COURTRESERVE_PASSWORD

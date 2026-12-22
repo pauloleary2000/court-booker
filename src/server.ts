@@ -195,15 +195,34 @@ export function startServer(config: AppConfig, port = Number(process.env.PORT ??
         };
         const profile = profileFromRequest(url, body);
         if (refreshing.has(profile.id)) {
-          return json(res, 409, { ok: false, error: "Refresh already in progress" });
+          return json(res, 409, {
+            ok: false,
+            error: "Refresh already in progress",
+            refreshing: true,
+            profileId: profile.id,
+            dashboard: getDashboard(config, profile),
+          });
         }
+        // Run in the background so OpenShift Route / proxy timeouts do not
+        // return HTML 504 pages to the browser mid-scrape.
         refreshing.add(profile.id);
-        try {
-          const dashboard = await refreshDashboard(config, profile);
-          return json(res, 200, { ok: true, dashboard, profileId: profile.id });
-        } finally {
-          refreshing.delete(profile.id);
-        }
+        void refreshDashboard(config, profile)
+          .catch((err) => {
+            log.error("Background refresh failed", {
+              profileId: profile.id,
+              error: err instanceof Error ? err.message : String(err),
+            });
+          })
+          .finally(() => {
+            refreshing.delete(profile.id);
+          });
+        return json(res, 202, {
+          ok: true,
+          started: true,
+          refreshing: true,
+          profileId: profile.id,
+          dashboard: getDashboard(config, profile),
+        });
       }
 
       let path = url.pathname === "/" ? "/index.html" : url.pathname;

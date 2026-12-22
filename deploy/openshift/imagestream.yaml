@@ -1,0 +1,9 @@
+apiVersion: image.openshift.io/v1
+kind: ImageStream
+metadata:
+  name: court-booker
+  labels:
+    app: court-booker
+spec:
+  lookupPolicy:
+    local: true

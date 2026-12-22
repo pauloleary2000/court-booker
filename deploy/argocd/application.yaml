@@ -1,0 +1,39 @@
+# Apply once into the OpenShift GitOps namespace (not part of the app sync path):
+#   oc apply -f deploy/argocd/application.yaml
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: court-booker
+  namespace: openshift-gitops
+  finalizers:
+    - resources-finalizer.argocd.argoproj.io
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/pauloleary2000/court-booker.git
+    targetRevision: main
+    path: deploy/openshift
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: court-booker
+  # ImageStream triggers mutate Deployment image; don't let Argo revert it.
+  ignoreDifferences:
+    - group: apps
+      kind: Deployment
+      jsonPointers:
+        - /spec/template/spec/containers/0/image
+        - /metadata/annotations
+  syncPolicy:
+    automated:
+      prune: true
+      selfHeal: true
+    retry:
+      limit: 5
+      backoff:
+        duration: 5s
+        factor: 2
+        maxDuration: 3m
+    syncOptions:
+      - CreateNamespace=true
+      - ApplyOutOfSyncOnly=true
+      - RespectIgnoreDifferences=true

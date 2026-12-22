@@ -339,6 +339,34 @@ availableList.addEventListener("change", async (ev) => {
   }
 });
 
+async function readJson(res) {
+  const text = await res.text();
+  try {
+    return JSON.parse(text);
+  } catch {
+    const snippet = text.replace(/\s+/g, " ").trim().slice(0, 120);
+    throw new Error(
+      res.status >= 500
+        ? `Server/proxy error (${res.status}). ${snippet || "Empty body"}`
+        : `Unexpected response (${res.status}). ${snippet || "Not JSON"}`,
+    );
+  }
+}
+
+async function waitForRefreshDone(timeoutMs = 5 * 60 * 1000) {
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    await new Promise((r) => setTimeout(r, 2000));
+    const res = await fetch(`/api/dashboard${profileQuery()}`);
+    const data = await readJson(res);
+    if (!res.ok) throw new Error(data.error || `Dashboard poll failed (${res.status})`);
+    state = data;
+    render();
+    if (!data.refreshing) return data;
+  }
+  throw new Error("Refresh is still running — try again in a minute");
+}
+
 refreshBtn.addEventListener("click", async () => {
   refreshBtn.disabled = true;
   refreshBtn.textContent = "Refreshing…";
@@ -348,15 +376,23 @@ refreshBtn.addEventListener("click", async () => {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ profile: activeProfileId }),
     });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || "Refresh failed");
-    state.dashboard = data.dashboard;
+    const data = await readJson(res);
+    if (res.status === 409 || data.refreshing) {
+      showToast("Refresh already running — waiting…");
+    } else if (!res.ok) {
+      throw new Error(data.error || "Refresh failed");
+    } else {
+      showToast("Refresh started…");
+    }
+    if (data.dashboard) state.dashboard = data.dashboard;
+    render();
+    const final = await waitForRefreshDone();
     const credRes = await fetch(`/api/credentials${profileQuery()}`);
-    if (credRes.ok) state.credentials = await credRes.json();
+    if (credRes.ok) state.credentials = await readJson(credRes);
     render();
     showToast(
-      data.dashboard.refreshError
-        ? data.dashboard.refreshError
+      final.dashboard?.refreshError
+        ? final.dashboard.refreshError
         : "Synced with CourtReserve",
     );
   } catch (err) {

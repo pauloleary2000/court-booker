@@ -4,8 +4,13 @@ metadata:
   name: court-booker
   labels:
     app: court-booker
+  annotations:
+    image.openshift.io/triggers: |
+      [{"from":{"kind":"ImageStreamTag","name":"court-booker:latest","namespace":"court-booker"},"fieldPath":"spec.template.spec.containers[?(@.name==\"court-booker\")].image","pause":"false"}]
 spec:
   replicas: 1
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: court-booker
@@ -20,12 +25,15 @@ spec:
           type: RuntimeDefault
       containers:
         - name: court-booker
-          # Replace with your cluster image reference
+          # Resolved via ImageStream lookupPolicy.local in this namespace
           image: image-registry.openshift-image-registry.svc:5000/court-booker/court-booker:latest
           imagePullPolicy: Always
+          # After first build, scripts/oc-deploy.sh sets: court-booker:latest
           ports:
             - name: http
               containerPort: 8787
+            - name: novnc
+              containerPort: 6080
           env:
             - name: PORT
               value: "8787"
@@ -33,8 +41,20 @@ spec:
               value: /app/data
             - name: CONFIG_PATH
               value: /app/config/programs.yaml
+            - name: PROFILES_PATH
+              value: /app/config/profiles.yaml
             - name: HEADLESS
               value: "true"
+            - name: USE_SYSTEM_CHROME
+              value: "false"
+            - name: PERSISTENT_PROFILE
+              value: "true"
+            - name: ENABLE_NOVNC
+              value: "true"
+            - name: SKIP_STARTUP_BOOKING
+              value: "true"
+            - name: HOME
+              value: /tmp
             - name: TZ
               value: America/New_York
             - name: COURTRESERVE_EMAIL
@@ -49,11 +69,11 @@ spec:
                   key: COURTRESERVE_PASSWORD
           resources:
             requests:
-              cpu: 100m
-              memory: 512Mi
+              cpu: 200m
+              memory: 1Gi
             limits:
-              cpu: "1"
-              memory: 2Gi
+              cpu: "2"
+              memory: 3Gi
           securityContext:
             allowPrivilegeEscalation: false
             capabilities:
@@ -71,13 +91,13 @@ spec:
             httpGet:
               path: /api/health
               port: http
-            initialDelaySeconds: 5
+            initialDelaySeconds: 10
             periodSeconds: 10
           livenessProbe:
             httpGet:
               path: /api/health
               port: http
-            initialDelaySeconds: 15
+            initialDelaySeconds: 30
             periodSeconds: 30
       volumes:
         - name: data

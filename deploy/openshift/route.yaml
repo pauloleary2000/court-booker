@@ -4,12 +4,34 @@ metadata:
   name: court-booker
   labels:
     app: court-booker
+  annotations:
+    # Refresh can take minutes; keep long enough for legacy sync clients.
+    haproxy.router.openshift.io/timeout: 10m
 spec:
   to:
     kind: Service
     name: court-booker
   port:
     targetPort: http
+  tls:
+    termination: edge
+    insecureEdgeTerminationPolicy: Redirect
+---
+# Login / Cloudflare bootstrap surface — treat as sensitive (same egress as booker).
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: court-booker-novnc
+  labels:
+    app: court-booker
+  annotations:
+    description: "noVNC for CourtReserve login bootstrap; restrict access if exposed beyond lab"
+spec:
+  to:
+    kind: Service
+    name: court-booker
+  port:
+    targetPort: novnc
   tls:
     termination: edge
     insecureEdgeTerminationPolicy: Redirect

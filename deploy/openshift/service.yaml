@@ -11,3 +11,6 @@ spec:
     - name: http
       port: 8787
       targetPort: http
+    - name: novnc
+      port: 6080
+      targetPort: novnc
